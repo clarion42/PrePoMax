@@ -10,7 +10,7 @@ permissions:
 jobs:
   native-snapshot:
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 25
     env:
       PYTHONUTF8: '1'
     steps:
@@ -168,6 +168,128 @@ jobs:
           '@ | Set-Content "$work/verify.py" -Encoding utf8
           python "$work/verify.py" $work
           if ($LASTEXITCODE -ne 0) { throw 'Native serialized snapshot verification failed' }
+      - uses: actions/checkout@v4
+        with:
+          repository: clarion42/MESH_GEN
+          ref: f519ad156e73d31ac9efa5e3c0aedd981ca563ce
+          path: _rc2_engine
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13.17'
+      - name: Build pinned RC2 integration engine with locked dependencies
+        working-directory: _rc2_engine
+        shell: pwsh
+        run: |
+          python -m pip install -r portable/requirements-windows.lock.txt
+          if ($LASTEXITCODE -ne 0) { throw 'RC2 dependencies failed' }
+          python portable/build.py --integration
+          if ($LASTEXITCODE -ne 0) { throw 'RC2 integration build failed' }
+      - name: Test 11 - actual PrePoMax CAD snapshot to RC2 final INP element sides
+        working-directory: _rc2_engine
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'rc2-native-snapshot'
+          $portable = (Resolve-Path portable).Path
+          @'
+          import copy, hashlib, json, math, sys
+          from pathlib import Path
+          root, portable = map(Path, sys.argv[1:])
+          sys.path.insert(0, str(portable))
+          from build import ROOT
+          from run_job import run
+          from solid_identity import load_engine
+          from native_face_identity import map_native
+          from face_identity import boundary, read_mesh
+          engine = load_engine(ROOT)
+          tol = 0.001
+          for name in ("box", "blind-pocket"):
+              snapshot = json.loads((root / (name + ".json")).read_text(encoding="utf-8-sig"))
+              native = snapshot["parts"][0]
+              job = root / (name + "-rc2")
+              job.mkdir()
+              (job / "job.json").write_text(json.dumps({
+                  "schema_version": 1, "step": native["step"],
+                  "output": str(job / "output"), "mode": 1,
+                  "contact_mode": "auto", "cpu_limit": "2"
+              }), encoding="utf-8")
+              result_path = job / "result.json"
+              code = run(job / "job.json", result_path, integration=True)
+              if code:
+                  print(result_path.read_text(encoding="utf-8"))
+                  log = result_path.with_suffix(".log")
+                  if log.exists():
+                      print(log.read_text(encoding="utf-8", errors="replace")[-10000:])
+                  raise RuntimeError("RC2 job failed: " + name)
+              result = json.loads(result_path.read_text(encoding="utf-8"))
+              report = json.loads(Path(result["manifest"]).read_text(encoding="utf-8"))
+              assert result["accepted"] is True and report["accepted"] is True
+              assert 1 <= len(report["cpu_selected_physical_ids"]) <= 2
+              assert report["final_mesh"]["status"] == "INP_ONLY"
+              method = report["parts"][0]["accepted_method"]
+              assert method == ("EXTRUDE" if name == "box" else "V12_HXT_C3D10"), method
+              mapping = map_native(engine, snapshot, result_path, tol)
+              (root / (name + "-native-mapping.json")).write_text(json.dumps(mapping, indent=2), encoding="utf-8")
+              assert mapping["model_import_authorized"] is False
+              assert mapping["inp_sha256"] == hashlib.sha256(Path(result["inp"]).read_bytes()).hexdigest()
+              assert len(mapping["parts"]) == 1
+              part = mapping["parts"][0]
+              assert part["source_id"] == native["source_id"]
+              native_by_id = {f["geometry_id"]: f for f in native["faces"]}
+              assert {f["geometry_id"] for f in part["faces"]} == set(native_by_id)
+              assert len(part["faces"]) == len(native_by_id)
+              nodes, groups = read_mesh(result["inp"])
+              exterior = {(eid, "S" + str(side)): conn for eid, side, conn in boundary(groups[part["elset"]])}
+              assigned = [tuple(pair) for f in part["faces"] for pair in f["element_faces"]]
+              assert len(assigned) == len(set(assigned)) == len(exterior) == part["exterior_count"]
+              assert set(assigned) == set(exterior)
+              # Independent analytic check against the original native face points,
+              # not the OCC face enumeration used by the mapping under test.
+              for face in part["faces"]:
+                  source = native_by_id[face["geometry_id"]]
+                  assert face["face_index"] == source["face_index"]
+                  assert face["surface_type"] == source["surface_type"]
+                  assert face["element_faces"]
+                  xyz = [nodes[n] for pair in face["element_faces"]
+                         for conn in [exterior[tuple(pair)]] for n in conn[:len(conn)//2]]
+                  points = source["points_mm"]
+                  if source["surface_type"] == "Plane":
+                      ranges = [max(p[i] for p in points)-min(p[i] for p in points) for i in range(3)]
+                      axis = min(range(3), key=lambda i: ranges[i])
+                      assert ranges[axis] <= tol
+                      level = points[0][axis]
+                      assert all(abs(p[axis]-level) <= tol for p in xyz), (name, face["geometry_id"])
+                      # The blind-hole bottom is not the entire z=10 plane.
+                      if name == "blind-pocket" and axis == 2 and abs(level-10) <= tol:
+                          assert all(math.hypot(x-9,y-8) <= 5+tol for x,y,z in xyz)
+                  elif source["surface_type"] == "Cylinder" and name == "blind-pocket":
+                      assert all(abs(math.hypot(x-9,y-8)-5) <= tol and 10-tol <= z <= 20+tol for x,y,z in xyz)
+                  else:
+                      raise AssertionError("Unexpected native fixture surface")
+              if name == "box":
+                  assert part["cad_fidelity"] == "STRICT_NODE_TOLERANCE_MET"
+              if part["cad_fidelity"] == "STRICT_NODE_TOLERANCE_FAILED":
+                  assert part["off_cad_midside_count"] > 0 and part["max_cad_node_deviation_mm"] > tol
+                  print("STRICT CAD FIDELITY FAIL - IMPORT BLOCKED", name)
+              else:
+                  assert part["cad_fidelity"] == "STRICT_NODE_TOLERANCE_MET"
+                  assert part["off_cad_midside_count"] == 0
+              print("PASS real native CAD -> RC2 element sides", name, method, len(assigned),
+                    "fidelity", part["cad_fidelity"], "off-CAD nodes", part["off_cad_midside_count"],
+                    "max deviation mm", part["max_cad_node_deviation_mm"])
+              invalid = copy.deepcopy(snapshot)
+              invalid["parts"][0]["step_sha256"] = "0"*64
+              try:
+                  map_native(engine, invalid, result_path, tol)
+              except ValueError as exc:
+                  assert "digest mismatch" in str(exc)
+                  print("PASS modified native digest rejected")
+              else:
+                  raise AssertionError("Modified digest accepted")
+          print("PASS Test 11 native identity candidate only; model import and FEA remain unauthorized")
+          '@ | Set-Content "$work/map-native.py" -Encoding utf8
+          python "$work/map-native.py" $work $portable
+          if ($LASTEXITCODE -ne 0) { throw 'Native identity to final INP regression failed' }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -176,4 +298,6 @@ jobs:
             ${{ runner.temp }}/rc2-native-snapshot/*.json
             ${{ runner.temp }}/rc2-native-snapshot/*.vis
             ${{ runner.temp }}/rc2-native-snapshot/*.step
+            ${{ runner.temp }}/rc2-native-snapshot/*-rc2/result.json
+            ${{ runner.temp }}/rc2-native-snapshot/*-rc2/result.log
           if-no-files-found: warn
