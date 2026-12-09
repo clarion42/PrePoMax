@@ -67,6 +67,7 @@
       <HintPath>..\packages\pythonnet.3.1.0\lib\netstandard2.0\Python.Runtime.dll</HintPath>
     </Reference>
     <Reference Include="System" />
+    <Reference Include="System.Runtime.Serialization" />
     <Reference Include="System.Core" />
     <Reference Include="System.Design" />
     <Reference Include="System.Drawing.Design" />
@@ -81,6 +82,7 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Common\ExecutableJobRunner.cs" />
+    <Compile Include="Meshing\Rc2\Rc2JobAdapter.cs" />
     <Compile Include="Meshing\Netgen\GeometryTransform.cs" />
     <Compile Include="Meshing\Netgen\NetgenMesherRunner.cs" />
     <Compile Include="Meshing\Mmg\MmgMesherRunner.cs" />
