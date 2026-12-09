@@ -21,7 +21,11 @@ jobs:
           $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
           if (!(Test-Path $csc)) { throw 'Framework compiler missing' }
           $exe = Join-Path $env:RUNNER_TEMP 'Rc2AdapterSmoke.exe'
-          & $csc /nologo /target:exe "/out:$exe" /r:System.Runtime.Serialization.dll /r:System.Xml.dll PrePoMax/Meshing/Rc2/Rc2JobAdapter.cs tests/rc2/Rc2AdapterSmoke.cs
+          $adapter = (Resolve-Path 'PrePoMax\Meshing\Rc2\Rc2JobAdapter.cs').Path
+          $smoke = (Resolve-Path 'tests\rc2\Rc2AdapterSmoke.cs').Path
+          Write-Host "Adapter source: $adapter"
+          Write-Host "Smoke source: $smoke"
+          & $csc /nologo /target:exe "/out:$exe" /r:System.Runtime.Serialization.dll /r:System.Xml.dll $adapter $smoke
           if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed' }
           & $exe
           if ($LASTEXITCODE -ne 0) { throw 'Adapter smoke failed' }
