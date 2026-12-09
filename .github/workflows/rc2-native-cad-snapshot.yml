@@ -89,7 +89,10 @@ jobs:
           $csc = Join-Path $vs 'MSBuild/Current/Bin/Roslyn/csc.exe'
           $snapshot = (Resolve-Path 'PrePoMax/Meshing/Rc2/Rc2CadFaceSnapshot.cs').Path
           $metadata = (Resolve-Path 'CaeModel/FileInOut/Input/VisFileReader/GeometryMetadataReader.cs').Path
-          & $csc /nologo /target:exe /platform:x64 /langversion:latest "/out:$work/NativeSnapshotSmoke.exe" "/r:$work/CaeMesh.dll" "/r:$work/CaeGlobals.dll" "/r:$work/GmshCommon.dll" /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:WindowsBase.dll "$work/VisFileReader.cs" "$work/NativeSnapshotSmoke.cs" $snapshot $metadata
+          $frameworkRefs = Join-Path ${env:ProgramFiles(x86)} "Reference Assemblies/Microsoft/Framework/.NETFramework/v4.8"
+          $windowsBase = Join-Path $frameworkRefs "WindowsBase.dll"
+          if (!(Test-Path $windowsBase)) { throw "Missing .NET Framework 4.8 reference assembly: $windowsBase" }
+          & $csc /nologo /target:exe /platform:x64 /langversion:latest "/lib:$frameworkRefs" "/out:$work/NativeSnapshotSmoke.exe" "/r:$work/CaeMesh.dll" "/r:$work/CaeGlobals.dll" "/r:$work/GmshCommon.dll" /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll "/r:$windowsBase" "$work/VisFileReader.cs" "$work/NativeSnapshotSmoke.cs" $snapshot $metadata
           if ($LASTEXITCODE -ne 0) { throw 'Real snapshot compilation failed' }
       - name: Produce BREP fixtures, native Netgen VIS and independently exported STEP
         shell: pwsh
