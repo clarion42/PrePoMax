@@ -68,7 +68,11 @@ jobs:
                   FeMesh geometry = VisFileReader.Read(args[0]);
                   Require(geometry != null && geometry.Parts.Count == 1, "Expected one native VIS solid");
                   GeometryPart part = geometry.Parts.Values.Single() as GeometryPart;
-                  Require(part != null && part.PartType == PartType.Solid, "Expected real CAD geometry solid");
+                  Require(part != null, "Expected native GeometryPart");
+                  Console.WriteLine("Native CAD part representation: " + part.PartType);
+                  Require(part.PartType == PartType.SolidAsShell, "Expected native SolidAsShell representation");
+                  Require(part.GeometryMetadata != null &&
+                          part.GeometryMetadata.GetEntities("solid").Length == 1, "Expected one kernel solid");
                   part.CADFileDataFromFile(args[1]);
                   Require(part.IsCADPart, "BREP data was not attached");
                   int count = int.Parse(args[4], CultureInfo.InvariantCulture);
@@ -154,8 +158,9 @@ jobs:
               assert Counter(f["surface_type"] for f in faces) == expected
               assert {f["face_index"] for f in faces} == set(range(len(faces)))
               assert len({f["geometry_id"] for f in faces}) == len(faces)
+              assert 0 < part["part_id"] < 10000
               for f in faces:
-                  assert f["geometry_id"] > 0
+                  assert f["geometry_id"] == f["face_index"] * 100000 + 40000 + part["part_id"]
                   assert len(f["points_mm"]) >= 3
                   assert all(len(p) == 3 and all(math.isfinite(v) for v in p) for p in f["points_mm"])
               print("PASS native snapshot evidence", name, expected)

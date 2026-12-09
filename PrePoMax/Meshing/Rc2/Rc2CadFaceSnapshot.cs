@@ -58,8 +58,15 @@ namespace PrePoMax
                     throw new ArgumentException("Missing CAD part: " + entry.Key);
                 var part = basePart as GeometryPart;
                 if (part == null || part is CompoundGeometryPart || !part.IsCADPart ||
-                    part.PartType != PartType.Solid || !partIds.Add(part.PartId))
+                    (part.PartType != PartType.Solid && part.PartType != PartType.SolidAsShell) || !partIds.Add(part.PartId))
                     throw new ArgumentException("Expected unique single CAD solid: " + entry.Key);
+                // Native CAD solids are represented by surface triangles before volume meshing.
+                // Require kernel solid metadata for SolidAsShell, not merely a closed triangulation.
+                if (part.PartType == PartType.SolidAsShell &&
+                    (part.GeometryMetadata == null || part.GeometryMetadata.GetEntities("solid").Length != 1))
+                    throw new InvalidDataException("Expected exactly one native CAD solid: " + entry.Key);
+                GeometryType faceGeometryType = part.PartType == PartType.SolidAsShell
+                    ? GeometryType.ShellFrontSurface : GeometryType.SolidSurface;
                 string step = Path.GetFullPath(entry.Value);
                 if (!File.Exists(step) || !(String.Equals(Path.GetExtension(step), ".step", StringComparison.OrdinalIgnoreCase)
                     || String.Equals(Path.GetExtension(step), ".stp", StringComparison.OrdinalIgnoreCase)))
@@ -73,7 +80,7 @@ namespace PrePoMax
                 var faces = new List<FaceRecord>();
                 for (int i = 0; i < vis.FaceCount; i++)
                 {
-                    int geometryId = FeMesh.GetGeometryId(i, (int)GeometryType.SolidSurface, part.PartId);
+                    int geometryId = FeMesh.GetGeometryId(i, (int)faceGeometryType, part.PartId);
                     if (!geometryIds.Add(geometryId) || !faceNodes.ContainsKey(i) || faceNodes[i].Count < 3)
                         throw new InvalidDataException("Missing or duplicate CAD face identity.");
                     double[][] points = faceNodes[i].OrderBy(n => n).Select(n =>
