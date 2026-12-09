@@ -83,6 +83,7 @@
   <ItemGroup>
     <Compile Include="Common\ExecutableJobRunner.cs" />
     <Compile Include="Meshing\Rc2\Rc2JobAdapter.cs" />
+    <Compile Include="Meshing\Rc2\Rc2CadFaceSnapshot.cs" />
     <Compile Include="Meshing\Netgen\GeometryTransform.cs" />
     <Compile Include="Meshing\Netgen\NetgenMesherRunner.cs" />
     <Compile Include="Meshing\Mmg\MmgMesherRunner.cs" />
