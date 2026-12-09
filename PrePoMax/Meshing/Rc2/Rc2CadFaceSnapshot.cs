@@ -37,6 +37,7 @@ namespace PrePoMax
             [DataMember(Name = "face_index")] public int Index;
             [DataMember(Name = "geometry_id")] public int GeometryId;
             [DataMember(Name = "kernel_id", EmitDefaultValue = false)] public int? KernelId;
+            [DataMember(Name = "surface_type", EmitDefaultValue = false)] public string SurfaceType;
             [DataMember(Name = "points_mm")] public double[][] Points;
         }
 
@@ -83,6 +84,8 @@ namespace PrePoMax
                         return xyz.ToArray();
                     }).ToArray();
                     faces.Add(new FaceRecord { Index = i, GeometryId = geometryId, Points = points,
+                        SurfaceType = vis.FaceTypes != null && vis.FaceTypes.Length == vis.FaceCount
+                            ? vis.FaceTypes[i].ToString() : null,
                         KernelId = vis.FaceKernelIds != null && vis.FaceKernelIds.Length == vis.FaceCount
                             ? (int?)vis.FaceKernelIds[i] : null });
                 }
