@@ -1,0 +1,171 @@
+name: RC2 native CAD snapshot validation
+on:
+  push:
+    branches: [rc2-integration]
+    paths:
+      - '.github/workflows/rc2-native-cad-snapshot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native-snapshot:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: microsoft/setup-msbuild@v2
+      - uses: NuGet/setup-nuget@v2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Build actual PrePoMax geometry libraries (Release x64)
+        shell: pwsh
+        run: |
+          $root = (Get-Location).Path
+          nuget restore CaeGlobals/packages.config -PackagesDirectory packages -NonInteractive
+          if ($LASTEXITCODE -ne 0) { throw 'CaeGlobals package restore failed' }
+          msbuild CaeMesh/CaeMesh.csproj /m:2 /p:Configuration=Release /p:Platform=x64 "/p:SolutionDir=$root/" /v:minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Native geometry library build failed' }
+      - name: Compile native VIS reader and production snapshot in isolated harness
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'rc2-native-snapshot'
+          New-Item -ItemType Directory -Path $work | Out-Null
+          Copy-Item CaeGlobals/bin/x64/Release/*.dll $work
+          Copy-Item CaeMesh/bin/x64/Release/*.dll $work -Force
+          Copy-Item GmshCommon/bin/x64/Release/GmshCommon.dll $work -Force
+          Copy-Item ThirdParty/gmsh-4.13.0-Windows64-sdk/lib/gmsh-4.13.dll $work
+          # The production reader has an unused CaeModel namespace import.
+          # Remove only that import in the temporary harness copy; do not edit production source.
+          $reader = Get-Content -Raw CaeModel/FileInOut/Input/VisFileReader/VisFileReader.cs
+          $reader.Replace('using CaeModel;', '') | Set-Content (Join-Path $work 'VisFileReader.cs') -Encoding utf8
+          @'
+          using System;
+          using System.Collections.Generic;
+          using System.Globalization;
+          using System.IO;
+          using System.Linq;
+          using System.Threading;
+          using CaeMesh;
+          using PrePoMax;
+          using FileInOut.Input;
+
+          internal static class NativeSnapshotSmoke
+          {
+              private static void Require(bool ok, string why)
+              {
+                  if (!ok) throw new InvalidDataException(why);
+              }
+
+              public static int Main(string[] args)
+              {
+                  Thread.CurrentThread.CurrentCulture = CultureInfo.InvariantCulture;
+                  Require(args.Length == 5, "VIS BREP STEP JSON expectedFaceCount");
+                  FeMesh geometry = VisFileReader.Read(args[0]);
+                  Require(geometry != null && geometry.Parts.Count == 1, "Expected one native VIS solid");
+                  GeometryPart part = geometry.Parts.Values.Single() as GeometryPart;
+                  Require(part != null && part.PartType == PartType.Solid, "Expected real CAD geometry solid");
+                  part.CADFileDataFromFile(args[1]);
+                  Require(part.IsCADPart, "BREP data was not attached");
+                  int count = int.Parse(args[4], CultureInfo.InvariantCulture);
+                  Require(part.Visualization.FaceCount == count, "Unexpected native face count");
+                  Require(part.Visualization.FaceTypes != null &&
+                          part.Visualization.FaceTypes.Length == count, "Native face types missing");
+                  var paths = new Dictionary<string, string> { { part.Name, args[2] } };
+                  Rc2CadFaceSnapshot.Write(geometry, paths, args[3]);
+                  Require(part.Visualization.FaceCount == count && geometry.Parts.Count == 1,
+                          "Snapshot changed native geometry");
+                  Console.WriteLine("PASS real PrePoMax VIS -> FeMesh -> native snapshot: " + part.Name +
+                                    " ID=" + part.PartId + " faces=" + count);
+                  return 0;
+              }
+          }
+          '@ | Set-Content (Join-Path $work 'NativeSnapshotSmoke.cs') -Encoding utf8
+          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -products * -requires Microsoft.Component.MSBuild -property installationPath
+          $csc = Join-Path $vs 'MSBuild/Current/Bin/Roslyn/csc.exe'
+          $snapshot = (Resolve-Path 'PrePoMax/Meshing/Rc2/Rc2CadFaceSnapshot.cs').Path
+          $metadata = (Resolve-Path 'CaeModel/FileInOut/Input/VisFileReader/GeometryMetadataReader.cs').Path
+          & $csc /nologo /target:exe /platform:x64 /langversion:latest "/out:$work/NativeSnapshotSmoke.exe" "/r:$work/CaeMesh.dll" "/r:$work/CaeGlobals.dll" "/r:$work/GmshCommon.dll" /r:System.Runtime.Serialization.dll /r:System.Xml.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:WindowsBase.dll "$work/VisFileReader.cs" "$work/NativeSnapshotSmoke.cs" $snapshot $metadata
+          if ($LASTEXITCODE -ne 0) { throw 'Real snapshot compilation failed' }
+      - name: Produce BREP fixtures, native Netgen VIS and independently exported STEP
+        shell: pwsh
+        run: |
+          python -m pip install gmsh==4.13.1
+          if ($LASTEXITCODE -ne 0) { throw 'Fixture dependency installation failed' }
+          $work = Join-Path $env:RUNNER_TEMP 'rc2-native-snapshot'
+          @'
+          import sys
+          from pathlib import Path
+          import gmsh
+          root = Path(sys.argv[1])
+          gmsh.initialize()
+          try:
+              for name in ("box", "blind-pocket"):
+                  gmsh.clear()
+                  gmsh.model.add(name)
+                  solid = gmsh.model.occ.addBox(0, 0, 0, 30, 24, 20)
+                  if name == "blind-pocket":
+                      tool = gmsh.model.occ.addCylinder(9, 8, 10, 0, 0, 15, 5)
+                      gmsh.model.occ.cut([(3, solid)], [(3, tool)])
+                  gmsh.model.occ.synchronize()
+                  gmsh.write(str(root / (name + ".brep")))
+          finally:
+              gmsh.finalize()
+          '@ | Set-Content "$work/fixtures.py" -Encoding utf8
+          python "$work/fixtures.py" $work
+          if ($LASTEXITCODE -ne 0) { throw 'BREP fixture generation failed' }
+          $netgen = (Resolve-Path 'ThirdParty/netgen/NetGenMesher.exe').Path
+          foreach ($case in @(@{name='box';faces=6}, @{name='blind-pocket';faces=8})) {
+            $name = $case.name
+            $brep = "$work/$name.brep"
+            $vis = "$work/$name.vis"
+            $step = "$work/$name.step"
+            $json = "$work/$name.json"
+            & $netgen BREP_VISUALIZATION $brep $vis 0.01 0 0.2
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path $vis)) { throw "Native VIS generation failed: $name" }
+            & $netgen SAVE_BREP_AS_STEP $brep $step
+            if ($LASTEXITCODE -ne 0 -or !(Test-Path $step)) { throw "Native STEP export failed: $name" }
+            & "$work/NativeSnapshotSmoke.exe" $vis $brep $step $json $case.faces
+            if ($LASTEXITCODE -ne 0) { throw "Native snapshot failed: $name" }
+          }
+      - name: Independently validate serialized native identity evidence
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'rc2-native-snapshot'
+          @'
+          import hashlib, json, math, sys
+          from collections import Counter
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          for name, expected in (("box", {"Plane": 6}), ("blind-pocket", {"Plane": 7, "Cylinder": 1})):
+              data = json.loads((root / (name + ".json")).read_text(encoding="utf-8-sig"))
+              assert data["schema_version"] == 1 and len(data["parts"]) == 1
+              part = data["parts"][0]
+              assert Path(part["step"]).resolve() == (root / (name + ".step")).resolve()
+              assert part["step_sha256"] == hashlib.sha256(Path(part["step"]).read_bytes()).hexdigest()
+              faces = part["faces"]
+              assert Counter(f["surface_type"] for f in faces) == expected
+              assert {f["face_index"] for f in faces} == set(range(len(faces)))
+              assert len({f["geometry_id"] for f in faces}) == len(faces)
+              for f in faces:
+                  assert f["geometry_id"] > 0
+                  assert len(f["points_mm"]) >= 3
+                  assert all(len(p) == 3 and all(math.isfinite(v) for v in p) for p in f["points_mm"])
+              print("PASS native snapshot evidence", name, expected)
+          print("PASS real native VIS reader and snapshot only; RC2 mapping/import and FEA not authorized")
+          '@ | Set-Content "$work/verify.py" -Encoding utf8
+          python "$work/verify.py" $work
+          if ($LASTEXITCODE -ne 0) { throw 'Native serialized snapshot verification failed' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-cad-snapshot-evidence
+          path: |
+            ${{ runner.temp }}/rc2-native-snapshot/*.json
+            ${{ runner.temp }}/rc2-native-snapshot/*.vis
+            ${{ runner.temp }}/rc2-native-snapshot/*.step
+          if-no-files-found: warn
