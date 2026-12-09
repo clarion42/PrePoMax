@@ -14,6 +14,7 @@ internal static class Rc2AdapterSmoke
     {
         try { action(); }
         catch (ArgumentException) { Console.WriteLine("PASS reject " + name); return; }
+        catch (InvalidDataException) { Console.WriteLine("PASS reject " + name); return; }
         catch (IOException) { Console.WriteLine("PASS reject " + name); return; }
         catch (System.Runtime.Serialization.SerializationException) { Console.WriteLine("PASS reject " + name); return; }
         throw new Exception("Incorrectly accepted " + name);
