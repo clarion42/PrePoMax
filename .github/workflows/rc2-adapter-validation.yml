@@ -1,0 +1,27 @@
+name: RC2 C# adapter validation
+on:
+  push:
+    branches: [rc2-integration]
+    paths:
+      - 'PrePoMax/Meshing/Rc2/**'
+      - 'tests/rc2/**'
+      - '.github/workflows/rc2-adapter-validation.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  adapter:
+    runs-on: windows-2022
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and test isolated .NET Framework adapter
+        shell: pwsh
+        run: |
+          $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+          if (!(Test-Path $csc)) { throw 'Framework compiler missing' }
+          $exe = Join-Path $env:RUNNER_TEMP 'Rc2AdapterSmoke.exe'
+          & $csc /nologo /target:exe "/out:$exe" /r:System.Runtime.Serialization.dll /r:System.Xml.dll PrePoMax/Meshing/Rc2/Rc2JobAdapter.cs tests/rc2/Rc2AdapterSmoke.cs
+          if ($LASTEXITCODE -ne 0) { throw 'C# compilation failed' }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw 'Adapter smoke failed' }
